@@ -21,8 +21,8 @@
 ```bash
 cp .env.example .env                # при необходимости поправить MODEL и лимиты
 ./scripts/mkpasswd.sh admin         # пароль для basic auth
-sudo docker compose up -d           # или добавить себя в группу docker
-sudo docker compose ps              # ollama станет healthy после загрузки модели
+docker compose up -d           # пользователь должен быть в группе docker
+docker compose ps              # ollama станет healthy после загрузки модели
 
 curl -N -u admin:ПАРОЛЬ http://127.0.0.1:8080/api/generate \
   -d '{"model":"qwen2.5:0.5b","prompt":"Привет"}'
@@ -30,19 +30,19 @@ curl -N -u admin:ПАРОЛЬ http://127.0.0.1:8080/api/generate \
 ```
 
 GPU NVIDIA (нужны драйвер и nvidia-container-toolkit):
-`sudo docker compose -f compose.yaml -f compose.gpu.yaml up -d`
+`docker compose -f compose.yaml -f compose.gpu.yaml up -d`
 
 ## Проверка восстановления
 
 ```bash
-DOCKER="sudo docker" LLM_USER=admin LLM_PASS=... ./scripts/chaos-test.sh
+set -a; . secrets/credentials.env; set +a; ./scripts/chaos-test.sh
 ```
-Что делает скрипт: (1) базовый стрим; (2) `kill -9` runner посреди генерации, затем следующий запрос
+Что делает скрипт: (1) базовый стрим; (2) `kill -9` процесса модели (`llama-server`) посреди генерации, затем следующий запрос
 снова работает; (3) `kill -9` самого `ollama serve`: каждую секунду шлёт запрос и
 показывает 503, пока сервис лежит, потом 200 и время восстановления, RestartCount растёт;
 (4) выводит логи прокси со статусами и `ttft`.
 
-Логи вручную: `sudo docker compose logs -f proxy | jq .`
+Логи вручную: `docker compose logs -f proxy | jq .`
 
 ## Удаление
-`sudo docker compose down -v` удаляет контейнеры вместе с volume моделей.
+`docker compose down -v` удаляет контейнеры вместе с volume моделей.

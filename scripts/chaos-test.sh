@@ -9,7 +9,7 @@ set -a; source .env; set +a
 DC="${DOCKER:-docker} compose"
 URL="http://127.0.0.1:${PROXY_PORT:-8080}"
 AUTH="${LLM_USER:?задайте LLM_USER}:${LLM_PASS:?задайте LLM_PASS}"
-START_TS=$(date -u +%Y-%m-%dT%H:%M:%S)
+START_TS=$(date +%s)
 
 say()    { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 health() { ${DOCKER:-docker} inspect -f '{{.State.Health.Status}}' "$($DC ps -q ollama)" 2>/dev/null || echo none; }
@@ -21,17 +21,28 @@ wait_healthy() {
   done
   echo "ollama healthy через $((SECONDS - t0)) с"
 }
-stream() {  # печатает: http_code ttfb total
-  curl -sS -o /dev/null -u "$AUTH" -m 120 \
-    -w '%{http_code} ttfb=%{time_starttransfer}s total=%{time_total}s\n' \
-    "$URL/api/generate" -d "{\"model\":\"$MODEL\",\"prompt\":\"Посчитай от 1 до 30\",\"stream\":true}" || true
+stream() {  # [prompt] -> печатает: http_code ttfb total и чем закончился стрим
+  local out prompt=${1:-Посчитай от 1 до 30}; out=$(mktemp)
+  curl -sS -o "$out" -u "$AUTH" -m 120 \
+    -w '%{http_code} ttfb=%{time_starttransfer}s total=%{time_total}s' \
+    "$URL/api/generate" -d "{\"model\":\"$MODEL\",\"prompt\":\"$prompt\",\"stream\":true}" || true
+  printf '  chunks=%s end=%s\n' "$(wc -l < "$out")" \
+    "$(tail -n1 "$out" | jq -c 'if .error then {error} elif .done then "done:true" else "ОБОРВАН" end' 2>/dev/null || echo ОБОРВАН)"
+  rm -f "$out"
 }
-# kill -9 процессу внутри контейнера, у которого argv[1] == $1 (serve | runner)
+# kill -9 процессу инференса внутри контейнера:
+#   serve  — /bin/ollama serve
+#   runner — процесс модели: llama-server (Ollama >= 0.40) или "ollama runner" (старые версии)
 kill_proc() {
   $DC exec -T ollama bash -c '
     for p in /proc/[0-9]*; do
       mapfile -d "" -t a < "$p/cmdline" 2>/dev/null || continue
-      [[ ${a[0]:-} == *ollama && ${a[1]:-} == '"$1"' ]] && { echo "kill -9 ${p#/proc/} (${a[*]:0:2})"; kill -9 "${p#/proc/}"; }
+      exe=${a[0]:-}; arg=${a[1]:-}
+      case '"$1"' in
+        serve)  [[ $exe == *ollama && $arg == serve ]] ;;
+        runner) [[ $exe == *llama-server || ($exe == *ollama && $arg == runner) ]] ;;
+      esac || continue
+      echo "kill -9 ${p#/proc/} (${exe##*/} ${arg})"; kill -9 "${p#/proc/}"
     done; true'
 }
 
@@ -42,7 +53,7 @@ say "1. Базовый запрос (тёплая модель)"
 stream
 
 say "2. Убиваем runner (процесс модели) посреди стрима"
-stream & sleep 1
+stream "Напиши подробный рассказ на 500 слов о море" & sleep 1
 kill_proc runner
 wait
 echo "следующий запрос: ollama serve сама поднимает runner"
