@@ -1,0 +1,95 @@
+name: llm-stack
+
+# Ротация логов для всех контейнеров: не больше 5 x 20 МБ на сервис.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+    compress: "true"
+
+services:
+  # ---------------------------------------------------------------- инференс
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    init: true                      # tini становится PID 1: если ollama serve упадёт, контейнер завершится и его перезапустит restart policy
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-15m}
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
+      OLLAMA_MAX_QUEUE: ${OLLAMA_MAX_QUEUE:-16}          # при переполнении очереди отвечает 503, а не копит запросы в памяти
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-4096}
+      HEALTH_MODEL: ${MODEL:?укажите MODEL в .env}
+      HEALTH_MAX_FAILS: "3"
+      HEALTH_GRACE: "120"
+    volumes:
+      - ollama-models:/root/.ollama                      # только модели, отдельный volume
+      - ./healthcheck/ollama-health.sh:/usr/local/bin/ollama-health:ro,z
+    networks: [llm]
+    # порты наружу не публикуются: доступ только через прокси
+    mem_limit: ${OLLAMA_MEM_LIMIT:-6g}
+    memswap_limit: ${OLLAMA_MEM_LIMIT:-6g}             # без swap: при нехватке памяти OOM, затем restart, без долгого свопинга
+    cpus: ${OLLAMA_CPUS:-8}
+    pids_limit: 512
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/bin/ollama-health"]
+      interval: 30s
+      timeout: 60s
+      retries: 3
+      start_period: 15m          # время на первое скачивание модели
+      start_interval: 5s
+    logging: *logging
+
+  # Одноразовая загрузка модели (идемпотентно: если модель уже есть, завершится сразу).
+  model-init:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    entrypoint: ["ollama", "pull", "${MODEL}"]
+    environment:
+      OLLAMA_HOST: "http://ollama:11434"
+    depends_on:
+      ollama: { condition: service_started }
+    restart: on-failure:10       # если ollama ещё не слушает порт, повторит попытку
+    networks: [llm]
+    mem_limit: 256m
+    logging: *logging
+
+  # ---------------------------------------------------------------- прокси
+  proxy:
+    image: ${NGINX_IMAGE:-nginx:1.28-alpine}
+    restart: unless-stopped
+    depends_on:
+      ollama: { condition: service_started }   # пока модель не готова, прокси отвечает JSON-ошибкой 502/503
+    ports:
+      - "${PROXY_BIND:-127.0.0.1}:${PROXY_PORT:-8080}:8080"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro,z
+      - ./secrets/htpasswd:/etc/nginx/htpasswd:ro,z
+    environment:
+      NGINX_ENTRYPOINT_QUIET_LOGS: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /var/cache/nginx:size=16m
+      - /var/run:size=1m
+    networks: [llm]
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 256
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+networks:
+  llm: {}
+
+volumes:
+  ollama-models: {}

@@ -1,0 +1,11 @@
+# GPU (NVIDIA): docker compose -f compose.yaml -f compose.gpu.yaml up -d
+# Нужны загруженный драйвер NVIDIA и nvidia-container-toolkit.
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
